@@ -26,9 +26,5 @@
       "src": "/(.*)",
       "dest": "/dist/index.html"
     }
-  ],
-  "env": {
-    "GEMINI_API_KEY": "@gemini-api-key",
-    "APP_URL": "@app-url"
-  }
+  ]
 }
