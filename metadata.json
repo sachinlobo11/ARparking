@@ -1,0 +1,6 @@
+{
+  "name": "ARCore Metal Bar Studio",
+  "description": "Interactive 3D floor-placement simulator and downloadable Android Kotlin ARCore project for placing a brushed metal bar on detected horizontal planes.",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
