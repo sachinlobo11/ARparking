@@ -1144,6 +1144,10 @@ export function ArViewport({
     let xrFloorLocked = false;
     let xrGuidePlaced = false;
     let xrGuideBaseYaw = 0;
+    // XRAnchor keeps grid locked to a real-world floor point even when the
+    // 'local' reference space drifts (common on higher-end ARCore phones).
+    let xrAnchor: XRAnchor | null = null;
+    let xrAnchorRequested = false;
 
     function lockXrFloorOnce(x: number, y: number, z: number) {
       if (xrFloorLocked) return;
@@ -1154,8 +1158,40 @@ export function ArViewport({
       featurePoints.visible = stateRef.current.config.showFeaturePoints;
     }
 
+    // Create a WebXR anchor from a real-world pose so the grid stays glued to
+    // the floor even if the 'local' reference space drifts.
+    function ensureXrAnchor(transform: XRRigidTransform) {
+      if (xrAnchor || xrAnchorRequested || !activeXrSession) return;
+      xrAnchorRequested = true;
+      (activeXrSession as any)
+        .requestAnchor(transform)
+        .then((anchor: XRAnchor) => {
+          xrAnchor = anchor;
+          xrAnchorRequested = false;
+        })
+        .catch(() => {
+          xrAnchorRequested = false;
+        });
+    }
+
+    // Each frame, pull the stabilized anchor pose and apply it to the grid so
+    // it never slides as ARCore refines the reference space.
+    function updateGridFromAnchor(xrFrame: XRFrame, refSpace: XRReferenceSpace) {
+      if (!xrAnchor || !refSpace) return;
+      const anchorPose = xrFrame.getPose(xrAnchor.anchorSpace, refSpace);
+      if (!anchorPose) return;
+      xrFloorLocked = true;
+      const ap = anchorPose.transform.position;
+      planeGrid.position.set(ap.x, ap.y + 0.002, ap.z);
+      featurePoints.position.set(ap.x, ap.y + 0.006, ap.z);
+      planeGrid.visible = stateRef.current.config.showPlaneGrid;
+      featurePoints.visible = stateRef.current.config.showFeaturePoints;
+    }
+
     function placeGuideAt(x: number, y: number, z: number) {
-      lockXrFloorOnce(x, y, z);
+      // Immediate fallback if no anchor exists yet; anchor takes over next frame.
+      if (!xrAnchor) lockXrFloorOnce(x, y, z);
+      xrFloorLocked = true;
       xrGuidePlaced = true;
       const xrCam = renderer.xr.getCamera();
       xrCam.getWorldPosition(_xrCamPos);
@@ -1373,6 +1409,8 @@ export function ArViewport({
         xrAutoPlaced = false;
         xrFloorLocked = false;
         xrGuidePlaced = false;
+        xrAnchor = null;
+        xrAnchorRequested = false;
         renderer.xr.enabled = true;
         if (typeof renderer.xr.setFramebufferScaleFactor === 'function') {
           renderer.xr.setFramebufferScaleFactor(0.75);
@@ -1396,6 +1434,8 @@ export function ArViewport({
           xrAutoPlaced = false;
           xrFloorLocked = false;
           xrGuidePlaced = false;
+          xrAnchor = null;
+          xrAnchorRequested = false;
           imageTrackingActive = false;
           markerWasLocked = false;
           xrHitTestSource = null;
@@ -1449,8 +1489,10 @@ export function ArViewport({
                     trackedBarObj.group.visible = true;
                     trackedBarObj.group.position.set(aligned.cx, aligned.cy, aligned.cz);
                     trackedBarObj.group.rotation.y = aligned.yawRad;
-                    // Lock grid & dots ONCE in WebXR world space so they never slide when walking
-                    lockXrFloorOnce(p.x, p.y, p.z);
+                    // Anchor grid to marker pose via WebXR anchor so it never
+                    // slides when the local reference space drifts.
+                    ensureXrAnchor(pose.transform);
+                    updateGridFromAnchor(xrFrame, refSpace);
                     reticle.visible = false;
                     ghostGroup.visible = false;
                     if (!markerWasLocked) {
@@ -1488,12 +1530,10 @@ export function ArViewport({
                       pose.transform.position.z,
                     );
 
-                    // Lock floor grid & feature dots ONCE to the first detected floor pose
-                    lockXrFloorOnce(
-                      pose.transform.position.x,
-                      pose.transform.position.y,
-                      pose.transform.position.z,
-                    );
+                    // Anchor grid to floor hit via WebXR anchor so it never
+                    // slides when the local reference space drifts.
+                    ensureXrAnchor(pose.transform);
+                    updateGridFromAnchor(xrFrame, refSpace);
 
                     const preview = computeBarFromEdgeTowardCamera(
                       reticle.position.x,
