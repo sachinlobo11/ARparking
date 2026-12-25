@@ -1188,6 +1188,28 @@ export function ArViewport({
       featurePoints.visible = stateRef.current.config.showFeaturePoints;
     }
 
+    // Persist the last locked floor so the next outdoor session can show the
+    // grid immediately instead of re-scanning the whole environment.
+    const FLOOR_STORAGE_KEY = 'ar_metal_bar_floor_v1';
+    interface SavedFloor { x: number; y: number; z: number; yaw: number; ts: number }
+
+    function saveFloorToStorage(x: number, y: number, z: number, yaw: number) {
+      try {
+        const saved: SavedFloor = { x, y, z, yaw, ts: Date.now() };
+        localStorage.setItem(FLOOR_STORAGE_KEY, JSON.stringify(saved));
+      } catch { /* localStorage may be blocked */ }
+    }
+
+    function loadFloorFromStorage(): SavedFloor | null {
+      try {
+        const raw = localStorage.getItem(FLOOR_STORAGE_KEY);
+        if (!raw) return null;
+        const saved = JSON.parse(raw) as SavedFloor;
+        if (Date.now() - saved.ts > 30 * 24 * 60 * 60 * 1000) return null;
+        return saved;
+      } catch { return null; }
+    }
+
     function placeGuideAt(x: number, y: number, z: number) {
       // Immediate fallback if no anchor exists yet; anchor takes over next frame.
       if (!xrAnchor) lockXrFloorOnce(x, y, z);
@@ -1196,6 +1218,7 @@ export function ArViewport({
       const xrCam = renderer.xr.getCamera();
       xrCam.getWorldPosition(_xrCamPos);
       xrGuideBaseYaw = Math.atan2(_xrCamPos.x - x, _xrCamPos.z - z);
+      saveFloorToStorage(x, y, z, xrGuideBaseYaw);
 
       ensureHalfCircle(
         stateRef.current.config.arcRadiusM,
@@ -1417,6 +1440,25 @@ export function ArViewport({
         }
         renderer.shadowMap.autoUpdate = false;
         renderer.xr.setReferenceSpaceType('local');
+
+        // Restore the previously saved floor position so outdoor users don't
+        // have to re-scan the whole environment every session. Real detection
+        // overrides this as soon as a floor/marker is locked.
+        const savedFloor = loadFloorFromStorage();
+        if (savedFloor) {
+          lockXrFloorOnce(savedFloor.x, savedFloor.y, savedFloor.z);
+          xrFloorLocked = true;
+          xrGuideBaseYaw = savedFloor.yaw;
+          if (halfCircleObj) {
+            halfCircleObj.group.position.set(savedFloor.x, savedFloor.y, savedFloor.z);
+            halfCircleObj.group.rotation.y = savedFloor.yaw;
+            halfCircleObj.group.visible = stateRef.current.config.showHalfCircle;
+          }
+          stateRef.current.onXrStatusChange(
+            'Previous floor restored — aim camera to refine',
+          );
+        }
+
         setCameraBgMode(true);
         planeGrid.visible = false; // locked ONCE to real floor on first WebXR hit/marker pose
         featurePoints.visible = false;
@@ -1493,6 +1535,7 @@ export function ArViewport({
                     // slides when the local reference space drifts.
                     ensureXrAnchor(pose.transform);
                     updateGridFromAnchor(xrFrame, refSpace);
+                    saveFloorToStorage(p.x, p.y, p.z, xrGuideBaseYaw);
                     reticle.visible = false;
                     ghostGroup.visible = false;
                     if (!markerWasLocked) {
@@ -1534,6 +1577,12 @@ export function ArViewport({
                     // slides when the local reference space drifts.
                     ensureXrAnchor(pose.transform);
                     updateGridFromAnchor(xrFrame, refSpace);
+                    saveFloorToStorage(
+                      pose.transform.position.x,
+                      pose.transform.position.y,
+                      pose.transform.position.z,
+                      xrGuideBaseYaw,
+                    );
 
                     const preview = computeBarFromEdgeTowardCamera(
                       reticle.position.x,
