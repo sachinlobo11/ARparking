@@ -1194,6 +1194,11 @@ export function ArViewport({
     let xrAnchor: XRAnchor | null = null;
     let xrAnchorRequested = false;
 
+    // Plane detection for faster outdoor floor acquisition
+    let xrPlaneDetected = false;
+    let xrPlaneRetryCount = 0;
+    let xrPlaneRetryTimer: number | null = null;
+
     function lockXrFloorOnce(x: number, y: number, z: number) {
       if (xrFloorLocked) return;
       xrFloorLocked = true;
@@ -1411,7 +1416,7 @@ export function ArViewport({
           try {
             session = await xrNav.xr.requestSession('immersive-ar', {
               requiredFeatures: ['hit-test'],
-              optionalFeatures: ['image-tracking'],
+              optionalFeatures: ['image-tracking', 'plane-detection'],
               trackedImages: [
                 {
                   image: activeTrackedBitmap,
@@ -1457,6 +1462,7 @@ export function ArViewport({
             // Browser rejected trackedImages — fall back cleanly to floor hit-test
             session = await xrNav.xr.requestSession('immersive-ar', {
               requiredFeatures: ['hit-test'],
+              optionalFeatures: ['plane-detection'],
             });
             stateRef.current.onXrStatusChange(
               'Using floor hit-test (use Live Camera for ArUco or enable #webxr-incubations)',
@@ -1465,9 +1471,10 @@ export function ArViewport({
         } else {
           session = await xrNav.xr.requestSession('immersive-ar', {
             requiredFeatures: ['hit-test'],
+            optionalFeatures: ['plane-detection'],
           });
           stateRef.current.onXrStatusChange(
-            'Aim yellow ring at floor, then tap screen to place guide circle',
+            'Aim camera at floor, moving slowly — detecting plane...',
           );
         }
 
@@ -1514,6 +1521,64 @@ export function ArViewport({
         syncBars();
         onXrActiveChange(true);
 
+        // Plane detection: listen for detected planes (horizontal floor) so
+        // outdoor sessions lock instantly without waiting for a manual tap.
+        session.addEventListener('planeschange', (event: any) => {
+          for (const plane of event.added) {
+            if (plane.planeOrientation === 'horizontal') {
+              const center = plane.polygon
+                ? plane.polygon.reduce(
+                    (acc: DOMPointReadOnly, p: DOMPointReadOnly) =>
+                      new DOMPointReadOnly(acc.x + p.x, acc.y + p.y, acc.z + p.z),
+                    new DOMPointReadOnly(0, 0, 0),
+                  )
+                : null;
+              if (center) {
+                const cx = center.x / plane.polygon.length;
+                const cy = center.y / plane.polygon.length;
+                const cz = center.z / plane.polygon.length;
+                if (!xrPlaneDetected && !xrFloorLocked) {
+                  xrPlaneDetected = true;
+                  xrFloorLocked = true;
+                  lockXrFloorOnce(cx, cy, cz);
+                  xrGuideBaseYaw = 0;
+                  if (halfCircleObj) {
+                    halfCircleObj.group.position.set(cx, cy, cz);
+                    halfCircleObj.group.rotation.y = 0;
+                    halfCircleObj.group.visible = stateRef.current.config.showHalfCircle;
+                  }
+                  saveFloorToStorage(cx, cy, cz, xrGuideBaseYaw);
+                  stateRef.current.onXrStatusChange(
+                    'Floor plane detected — grid locked (tap to adjust)',
+                  );
+                }
+              }
+            }
+          }
+        });
+
+        // Continuous hit-test retry: if no floor found yet, keep requesting
+        // hit-test sources so WebXR keeps scanning until a surface locks.
+        function retryHitTest() {
+          if (xrFloorLocked || !activeXrSession) return;
+          xrPlaneRetryCount++;
+          if (xrPlaneRetryCount > 120) return; // stop after ~2 minutes
+          activeXrSession
+            .requestReferenceSpace('viewer')
+            .then((viewerSpace) => activeXrSession?.requestHitTestSource?.({ space: viewerSpace }))
+            .then((source) => {
+              if (source) {
+                xrHitTestSource = source;
+                xrHitTestRequested = true;
+              }
+            })
+            .catch(() => undefined);
+          xrPlaneRetryTimer = window.setTimeout(retryHitTest, 1000);
+        }
+        if (!xrFloorLocked) {
+          xrPlaneRetryTimer = window.setTimeout(retryHitTest, 1000);
+        }
+
         session.addEventListener('end', () => {
           activeXrSession = null;
           xrStartTime = 0;
@@ -1521,6 +1586,12 @@ export function ArViewport({
           xrAutoPlaced = false;
           xrFloorLocked = false;
           xrGuidePlaced = false;
+          xrPlaneDetected = false;
+          xrPlaneRetryCount = 0;
+          if (xrPlaneRetryTimer) {
+            window.clearTimeout(xrPlaneRetryTimer);
+            xrPlaneRetryTimer = null;
+          }
           xrAnchor = null;
           xrAnchorRequested = false;
           imageTrackingActive = false;
@@ -1628,6 +1699,10 @@ export function ArViewport({
                       pose.transform.position.z,
                       xrGuideBaseYaw,
                     );
+                    if (xrPlaneRetryTimer) {
+                      window.clearTimeout(xrPlaneRetryTimer);
+                      xrPlaneRetryTimer = null;
+                    }
 
                     const preview = computeBarFromEdgeTowardCamera(
                       reticle.position.x,
