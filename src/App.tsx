@@ -79,6 +79,8 @@ export default function App() {
   const [markerSrc, setMarkerSrc] = useState<string>(() =>
     generateDefaultMarkerDataUrl('ARUCO_4X4_1000', 0),
   );
+  const [carPlaying, setCarPlaying] = useState(false);
+  const [carSpeed, setCarSpeedState] = useState(1.0);
   const [markerWidthCm, setMarkerWidthCm] = useState(12);
   const [activeView, setActiveView] = useState<'photo' | 'studio'>('photo');
   const [photoYawOffsetDeg, setPhotoYawOffsetDeg] = useState(0);
@@ -224,6 +226,14 @@ export default function App() {
     setCameraPresetNonce((n) => n + 1);
   }, []);
 
+  const handleToggleCarAnimation = useCallback(() => {
+    setCarPlaying((p) => !p);
+  }, []);
+
+  const handleSetCarSpeed = useCallback((mps: number) => {
+    setCarSpeedState(mps);
+  }, []);
+
   const handleCameraPreset = useCallback((preset: CameraPreset) => {
     setCameraPreset(preset);
     setCameraPresetNonce((n) => n + 1);
@@ -340,6 +350,8 @@ export default function App() {
           onPlaceBar={handlePlaceBar}
           onSelectBar={setSelectedBarId}
           onMoveBar={handleMoveBar}
+          carPlaying={carPlaying}
+          carSpeed={carSpeed}
         />
       )}
 
@@ -509,6 +521,10 @@ export default function App() {
         onUndo={handleUndo}
         onClear={handleClear}
         onResetScene={handleResetScene}
+        carPlaying={carPlaying}
+        carSpeed={carSpeed}
+        onToggleCarAnimation={handleToggleCarAnimation}
+        onSetCarSpeed={handleSetCarSpeed}
       />
 
       {/* Slide-over WebXR (Three.js) & Kotlin (ARCore) Project Source Drawer */}

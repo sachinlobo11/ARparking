@@ -14,6 +14,7 @@ import {
 } from '../scene/halfCircleGuide';
 import { dataUrlToImageBitmap } from '../scene/markerGenerator';
 import { buildMetalBarGroup, type MetalBarObject } from '../scene/metalBarGeometry';
+import { buildCretaCar, type CretaCarObject, type PathParams } from '../scene/cretaCarGeometry';
 import {
   createFloorGridMesh,
   createProceduralTextures,
@@ -46,6 +47,8 @@ interface ArViewportProps {
   onPlaceBar: (x: number, z: number, y?: number, rotationRad?: number) => void;
   onSelectBar: (id: string | null) => void;
   onMoveBar: (id: string, x: number, z: number) => void;
+  carPlaying: boolean;
+  carSpeed: number;
 }
 
 const CAMERA_PRESETS: Record<
@@ -102,6 +105,8 @@ export function ArViewport({
   onPlaceBar,
   onSelectBar,
   onMoveBar,
+  carPlaying,
+  carSpeed,
 }: ArViewportProps) {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -123,6 +128,11 @@ export function ArViewport({
     onSelectBar,
     onMoveBar,
     onXrStatusChange,
+    setCarPathParams: (_p: PathParams) => {},
+    setCarProgress: (_p: number) => {},
+    setCarSpeed: (_mps: number) => {},
+    toggleCarAnimation: () => {},
+    isCarAnimating: (): boolean => false,
   });
   stateRef.current = {
     bars,
@@ -138,6 +148,11 @@ export function ArViewport({
     onSelectBar,
     onMoveBar,
     onXrStatusChange,
+    setCarPathParams: (p) => { carRef.current?.setPathParams(p); },
+    setCarProgress: (p) => { carRef.current?.setProgress(p); carProgressRef.current = p; },
+    setCarSpeed: (mps) => { carRef.current?.setSpeed(mps); carSpeedRef.current = mps; },
+    toggleCarAnimation: () => { carRef.current?.toggleAnimation(); carPlayingRef.current = carRef.current?.isAnimating() ?? false; },
+    isCarAnimating: () => carRef.current?.isAnimating() ?? false,
   };
 
   const sceneControlsRef = useRef<{
@@ -148,7 +163,17 @@ export function ArViewport({
     setCameraBgMode: (active: boolean) => void;
     setLiveArucoPose: (pose: { x: number; y: number; z: number } | null) => void;
     toggleXrSession: () => Promise<void>;
+    setCarPathParams: (p: PathParams) => void;
+    setCarProgress: (p: number) => void;
+    setCarSpeed: (mps: number) => void;
+    toggleCarAnimation: () => void;
+    isCarAnimating: () => boolean;
   } | null>(null);
+
+  const carRef = useRef<CretaCarObject | null>(null);
+  const carProgressRef = useRef(0);
+  const carSpeedRef = useRef(1.0);
+  const carPlayingRef = useRef(false);
 
   // Manage optional webcam feed for real-world AR floor preview
   useEffect(() => {
@@ -673,6 +698,12 @@ export function ArViewport({
     scene.add(barsGroup);
     const barObjects = new Map<string, { obj: MetalBarObject; sig: string }>();
 
+    // Realistic 3D Hyundai Creta car — animated along the guide path
+    const car = buildCretaCar(config.carWidthM, config.wheelbaseM, fastMode);
+    carRef.current = car;
+    scene.add(car.group);
+    car.group.visible = false;
+
     // Track active WebXR start timestamp so desktop studio preview bar doesn't float at eye level
     let xrStartTime = 0;
 
@@ -768,6 +799,20 @@ export function ArViewport({
       if (stateRef.current.mode !== 'place' && !activeXrSession) {
         reticle.visible = false;
         ghostGroup.visible = false;
+      }
+      // Hyundai Creta on guide path
+      const sign = cfg.arcDirection === 'right' ? 1 : -1;
+      const zDir = cfg.arcFacing === 'rear' ? 1 : -1;
+      const radius = Math.max(2.5, cfg.arcRadiusM);
+      const cx = sign * radius;
+      const sweepRad = THREE.MathUtils.degToRad(90);
+      carRef.current?.setPathParams({ cx, sign, zDir, radius, sweepRad });
+      carRef.current?.setProgress(carProgressRef.current);
+      car.group.visible = cfg.showHalfCircle && carPlayingRef.current;
+      if (carPlayingRef.current) {
+        const pathLength = sweepRad * radius;
+        carProgressRef.current = (carProgressRef.current + (carSpeedRef.current / pathLength) * 0.016) % 1.0;
+        carRef.current?.setProgress(carProgressRef.current);
       }
       requestRender();
     }
@@ -1629,6 +1674,11 @@ export function ArViewport({
       setCameraBgMode,
       setLiveArucoPose,
       toggleXrSession,
+      setCarPathParams: (p) => { carRef.current?.setPathParams(p); },
+      setCarProgress: (p) => { carRef.current?.setProgress(p); carProgressRef.current = p; },
+      setCarSpeed: (mps) => { carRef.current?.setSpeed(mps); carSpeedRef.current = mps; },
+      toggleCarAnimation: () => { carRef.current?.toggleAnimation(); carPlayingRef.current = carRef.current?.isAnimating() ?? false; },
+      isCarAnimating: () => carRef.current?.isAnimating() ?? false,
     };
 
     // Initial sync & warm-up
@@ -1658,6 +1708,11 @@ export function ArViewport({
 
       barObjects.forEach((entry) => entry.obj.dispose());
       barObjects.clear();
+      if (carRef.current) {
+        scene.remove(carRef.current.group);
+        carRef.current.dispose();
+        carRef.current = null;
+      }
       if (trackedBarObj) {
         scene.remove(trackedBarObj.group);
         trackedBarObj.dispose();
@@ -1743,6 +1798,21 @@ export function ArViewport({
     if (xrToggleNonce === 0) return;
     void sceneControlsRef.current?.toggleXrSession();
   }, [xrToggleNonce]);
+
+  // Sync car animation props from React state to refs
+  useEffect(() => {
+    carSpeedRef.current = carSpeed;
+    if (carRef.current) {
+      carRef.current.setSpeed(carSpeed);
+      const isAnim = carRef.current.isAnimating();
+      if (carPlaying && !isAnim) {
+        carRef.current.toggleAnimation();
+      } else if (!carPlaying && isAnim) {
+        carRef.current.toggleAnimation();
+      }
+      carPlayingRef.current = carPlaying;
+    }
+  }, [carPlaying, carSpeed]);
 
   return (
     <div className="relative h-full w-full overflow-hidden bg-[#181b20]">

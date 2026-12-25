@@ -63,6 +63,10 @@ interface ControlDockProps {
   onUndo: () => void;
   onClear: () => void;
   onResetScene: () => void;
+  carPlaying: boolean;
+  carSpeed: number;
+  onToggleCarAnimation: () => void;
+  onSetCarSpeed: (mps: number) => void;
 }
 
 type DockTab = 'placement' | 'bar' | 'ar';
@@ -106,6 +110,10 @@ export function ControlDock({
   onUndo,
   onClear,
   onResetScene,
+  carPlaying,
+  carSpeed,
+  onToggleCarAnimation,
+  onSetCarSpeed,
 }: ControlDockProps) {
   const [activeTab, setActiveTab] = useState<DockTab>('placement');
   const activeAlloy = ALLOY_MAP[config.alloyId];
@@ -530,6 +538,37 @@ export function ControlDock({
                           {config.wheelbaseM.toFixed(2)}m
                         </span>
                       </label>
+                      {/* Car animation controls */}
+                      <div className="flex items-center gap-2 rounded-md bg-white/[0.04] p-0.5">
+                        <button
+                          type="button"
+                          onClick={onToggleCarAnimation}
+                          className={`flex h-9 items-center gap-2 rounded border px-3 text-xs font-medium transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500 ${
+                            carPlaying
+                              ? 'border-amber-500/70 bg-amber-500/15 text-amber-300'
+                              : 'border-white/10 bg-white/[0.03] text-zinc-300 hover:text-white'
+                          }`}
+                        >
+                          <span className={`text-${carPlaying ? 'amber' : 'zinc'}`}>
+                            {carPlaying ? '⏸' : '▶'}
+                          </span>
+                          <span>Car</span>
+                        </button>
+                        <label className="flex items-center gap-2 text-xs text-zinc-400 tabular-nums">
+                          <span>Speed</span>
+                          <input
+                            type="range"
+                            min={0.1}
+                            max={4.0}
+                            step={0.1}
+                            value={carSpeed}
+                            onChange={(e) => onSetCarSpeed(Number(e.target.value))}
+                            aria-label="Car animation speed in m/s"
+                            className="studio-slider w-16"
+                          />
+                          <span className="font-mono text-zinc-200 w-10">{carSpeed.toFixed(1)}m/s</span>
+                        </label>
+                      </div>
                     </div>
                   )}
                 </div>
